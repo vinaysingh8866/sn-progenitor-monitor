@@ -7,6 +7,7 @@ import pytest
 from sn_progenitor_monitor import cli, monitor
 from sn_progenitor_monitor.cli import _normalise_argv, main
 from sn_progenitor_monitor.monitor import DataDir
+from sn_progenitor_monitor.scrape import BrokenPageError
 from tests.test_monitor import COV, NO_COV
 
 
@@ -77,3 +78,29 @@ def test_cli_version(capsys):
         cli.main(["--version"])
     assert exc.value.code == 0
     assert "sn-monitor" in capsys.readouterr().out
+
+
+def test_cli_failed_run_returns_1_and_notifies_when_broken(tmp_path, monkeypatch, fake_pipeline, capsys):
+    def broken(now=None):
+        raise BrokenPageError("only 0 rows")
+
+    monkeypatch.setattr(monitor, "fetch_sne", broken)
+    d = tmp_path / "data"
+    assert main(["--data-dir", str(d)]) == 1
+    assert "RUN FAILED" in capsys.readouterr().err
+    assert "NOT working" in fake_pipeline[0][0]
+    assert not DataDir(d).state.exists()
+    assert main(["--data-dir", str(d), "--no-notify"]) == 1
+    assert main(["--data-dir", str(d), "--dry-run"]) == 1
+    assert len(fake_pipeline) == 1
+
+
+def test_cli_exits_quietly_when_another_run_is_going(tmp_path, fake_pipeline, capsys):
+    pytest.importorskip("fcntl")
+    d = tmp_path / "data"
+    with monitor.run_lock(DataDir(d)):
+        assert main(["--data-dir", str(d), "--json"]) == 0
+    captured = capsys.readouterr()
+    assert json.loads(captured.out) == []
+    assert "another run" in captured.err
+    assert not DataDir(d).state.exists()

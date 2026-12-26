@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 
+from sn_progenitor_monitor import monitor, retry
 from sn_progenitor_monitor.scrape import filter_candidates, parse_rows
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -48,3 +49,14 @@ def no_network(monkeypatch):
         raise AssertionError("network access attempted")
 
     monkeypatch.setattr(requests, "get", boom)
+    monkeypatch.setattr(requests, "post", boom)
+
+
+@pytest.fixture(autouse=True)
+def _no_real_waits(monkeypatch):
+    monkeypatch.setattr(retry.time, "sleep", lambda seconds: None)
+
+
+@pytest.fixture(autouse=True)
+def _no_real_notifications(monkeypatch):
+    monkeypatch.setattr(monitor.subprocess, "run", lambda *a, **k: None)

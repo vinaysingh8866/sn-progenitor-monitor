@@ -1,4 +1,4 @@
-"""Daily monitor for nearby core-collapse supernovae with pre-explosion HST/JWST imaging."""
+"""Monitor for nearby core-collapse supernovae with pre-explosion HST/JWST imaging."""
 
 from __future__ import annotations
 

@@ -2,28 +2,36 @@
 
 from __future__ import annotations
 
+import html as htmllib
 import re
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta
 
 import requests
 
-BISHOP_URL = "http://www.rochesterastronomy.org/snimages/snlocations.html"
-HTTP_TIMEOUT = 60
+from .retry import with_retries
+
+BISHOP_URL = "https://www.rochesterastronomy.org/snimages/snlocations.html"
+HTTP_TIMEOUT = 90
 
 # ------------------------------ tunables ------------------------------
-LOOKBACK_DAYS = 90  # how far back in the list to consider
+LOOKBACK_DAYS = 90  # recent SNe: archive coverage is re-checked on every run
+BACKFILL_DAYS = 365  # older SNe up to this age are checked once
 MAG_MAX = 18.0  # discovery mag cutoff (proxy for nearness)
-CC_TYPES = frozenset({"II", "IIb", "IIn", "IIP", "IIL", "Ib", "Ic", "Ic-BL", "Ibc", "Ib/c", "Ib/Ic"})
+CC_RE = re.compile(r"^(II|Ib|Ic)")  # core-collapse types: II*, Ib*, Ic*
+MIN_ROWS = 5000  # the list has more than 40,000 rows; far fewer means a broken page
+MIN_READABLE = 0.95  # fraction of rows that must parse
+RETRY_WAITS = (30, 60, 120, 240, 300)  # seconds between download attempts
 
-# One table row of snlocations.html. Groups, in order:
-#   ra_sexagesimal, dec_sexagesimal, ra_hours, dec_deg, discovery_date,
-#   host, redshift, type, magnitude, name (inside <a>), survey_id
-ROW_RE = re.compile(
-    r"<tr><td>([^<]+)</td><td>([^<]+)</td><td>([\d.\-]+)</td><td>([\d.\-]+)</td><td>([\d/.]+)</td>"
-    r"<td>([^<]*)</td><td[^>]*>([\d.\-]+)</td><td>([^<]*)</td><td>([\d.\-]+)</td>"
-    r"<td><a href=\"[^\"]*\"[^>]*>([^<]+)</a></td><td>([^<]*)</td></tr>"
-)
+# A row of snlocations.html has 11 cells: ra_sexagesimal, dec_sexagesimal, ra_hours, dec_deg,
+# discovery_date, host, offset, type, magnitude, name (inside <a>), survey_id
+TR_RE = re.compile(r"<tr>(<td.*?)</tr>", re.S | re.I)
+TD_RE = re.compile(r"<td[^>]*>(.*?)</td>", re.S | re.I)
+TAG_RE = re.compile(r"<[^>]*>")
+
+
+class BrokenPageError(ValueError):
+    """The downloaded list is truncated or its format changed."""
 
 
 @dataclass(frozen=True)
@@ -42,7 +50,7 @@ class Supernova:
 
     @property
     def is_core_collapse(self) -> bool:
-        return self.type in CC_TYPES
+        return CC_RE.match(self.type) is not None
 
     def to_dict(self) -> dict:
         d = asdict(self)
@@ -57,30 +65,40 @@ class Supernova:
 
 
 def parse_rows(html: str) -> list[Supernova]:
-    """Parse every table row the regex matches. Rows with unparsable numbers/dates are skipped."""
+    """Parse every readable table row. Rows with a wrong cell count or bad numbers/dates are skipped."""
     out: list[Supernova] = []
-    for _ra_s, _dec_s, ra_h, dec_d, date, host, _z, t, mag, name, surv in ROW_RE.findall(html):
+    for row in TR_RE.findall(html):
+        cells = [htmllib.unescape(TAG_RE.sub("", c)).strip() for c in TD_RE.findall(row)]
         try:
-            m = float(mag)
-            ra_deg = float(ra_h) * 15.0
-            dec_deg = float(dec_d)
-            disc = datetime.strptime(date.split(".")[0], "%Y/%m/%d")
+            _ra_s, _dec_s, ra_h, dec_d, date, host, _offset, typ, mag, name, surv = cells
+            sn = Supernova(
+                name=name,
+                type=typ,
+                date=date,
+                discovered=datetime.strptime(date.split(".")[0], "%Y/%m/%d"),
+                mag=float(mag),
+                ra=float(ra_h) * 15.0,
+                dec=float(dec_d),
+                host=host,
+                survey_id=surv,
+            )
         except ValueError:
             continue
-        out.append(
-            Supernova(
-                name=name.strip(),
-                type=t.strip(),
-                date=date,
-                discovered=disc,
-                mag=m,
-                ra=ra_deg,
-                dec=dec_deg,
-                host=host.strip(),
-                survey_id=surv.strip(),
-            )
-        )
+        out.append(sn)
     return out
+
+
+def parse_page(html: str) -> list[Supernova]:
+    """``parse_rows`` for the full list. Raises ``BrokenPageError`` if rows are missing or being lost."""
+    n_rows = len(TR_RE.findall(html))
+    if n_rows < MIN_ROWS:
+        raise BrokenPageError(f"only {n_rows} rows in the supernova list; page is broken or its format changed")
+    if "</html>" not in html[-1000:].lower():
+        raise BrokenPageError(f"the supernova list is cut off after {n_rows} rows")
+    sne = parse_rows(html)
+    if len(sne) < MIN_READABLE * n_rows:
+        raise BrokenPageError(f"could read only {len(sne)} of {n_rows} rows; the list format changed")
+    return sne
 
 
 def filter_candidates(
@@ -105,5 +123,6 @@ def fetch_html(url: str = BISHOP_URL, timeout: float = HTTP_TIMEOUT) -> str:
 
 
 def fetch_sne(*, now: datetime | None = None) -> list[Supernova]:
-    """Download the list and return the filtered candidates."""
-    return filter_candidates(parse_rows(fetch_html()), now=now)
+    """Download the list and return the candidates of the last ``BACKFILL_DAYS`` days."""
+    sne = with_retries(lambda: parse_page(fetch_html()), "supernova list", RETRY_WAITS)
+    return filter_candidates(sne, now=now, lookback_days=BACKFILL_DAYS)

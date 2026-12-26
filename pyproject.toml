@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "sn-progenitor-monitor"
 version = "0.2.0"
-description = "Daily monitor for nearby core-collapse supernovae with pre-explosion HST/JWST imaging"
+description = "Monitor for nearby core-collapse supernovae with pre-explosion HST/JWST imaging"
 readme = "README.md"
 license = { file = "LICENSE" }
 authors = [{ name = "Vinay Singh" }]
@@ -13,8 +13,8 @@ requires-python = ">=3.10"
 dependencies = ["requests>=2.31"]
 
 [project.optional-dependencies]
-archives = ["astropy>=5.3", "astroquery>=0.4.7"]
-dev = ["pytest>=7", "ruff>=0.4", "astropy>=5.3", "astroquery>=0.4.7"]
+archives = []  # no longer needed; kept so that ".[archives]" still installs
+dev = ["pytest>=7", "ruff>=0.4"]
 
 [project.scripts]
 sn-monitor = "sn_progenitor_monitor.cli:main"

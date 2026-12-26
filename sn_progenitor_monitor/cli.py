@@ -8,7 +8,7 @@ import sys
 from collections.abc import Sequence
 
 from . import __version__
-from .monitor import DataDir, resolve_data_dir, run
+from .monitor import AlreadyRunning, DataDir, notify_failure, resolve_data_dir, run
 
 COMMANDS = ("run", "report")
 
@@ -50,7 +50,19 @@ def _normalise_argv(argv: Sequence[str]) -> list[str]:
 
 def cmd_run(args: argparse.Namespace) -> int:
     data_dir = resolve_data_dir(getattr(args, "data_dir", None))
-    result = run(data_dir, dry_run=args.dry_run, notify=not args.no_notify and not args.dry_run)
+    notify = not args.no_notify and not args.dry_run
+    try:
+        result = run(data_dir, dry_run=args.dry_run, notify=notify)
+    except AlreadyRunning as e:
+        print(f"{e}; exiting", file=sys.stderr)
+        if args.json:
+            print("[]")
+        return 0
+    except Exception as e:
+        print(f"RUN FAILED: {type(e).__name__}: {e}", file=sys.stderr)
+        if notify:
+            notify_failure(data_dir, e)
+        return 1
     if args.json:
         print(json.dumps(result.hits_json(), indent=2))
     else:
